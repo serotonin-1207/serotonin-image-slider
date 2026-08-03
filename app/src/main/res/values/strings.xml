@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">serotonin Image Slider</string>
+    <string name="home">홈</string>
+    <string name="photo_folders">사진·영상 폴더</string>
+    <string name="music_folders">음악 폴더</string>
+    <string name="settings">설정</string>
+    <string name="about">앱 정보</string>
+    <string name="manual">사용 설명서</string>
+    <string name="back">뒤로</string>
+    <string name="add_folder">폴더 추가</string>
+    <string name="refresh">새로고침</string>
+    <string name="delete">삭제</string>
+    <string name="grant_again">접근 권한 재설정</string>
+    <string name="enabled">사용</string>
+    <string name="include_subfolders">하위 폴더 포함</string>
+    <string name="no_folders">등록된 폴더가 없습니다.</string>
+    <string name="slideshow_unavailable">슬라이드쇼와 음악 재생은 다음 단계에서 구현됩니다.</string>
+    <string name="start_slideshow">전체 슬라이드쇼 시작</string>
+    <string name="open_source_licenses">오픈소스 라이선스</string>
+</resources>

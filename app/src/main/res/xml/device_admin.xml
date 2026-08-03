@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  화면을 즉시 끄기 위한 권한만 요구한다.
+  force-lock 은 화면을 잠그는 것뿐이며 초기화·비밀번호 변경 권한은 포함하지 않는다.
+-->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-policies>
+        <force-lock />
+    </uses-policies>
+</device-admin>

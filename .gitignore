@@ -1,0 +1,36 @@
+*.iml
+.gradle/
+.idea/
+local.properties
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# 배포 서명 키 — 절대 공유하지 않는다
+# 잃어버리면 기존 설치본을 업데이트할 수 없으므로 따로 안전한 곳에 백업한다
+*.jks
+*.keystore
+keystore.properties
+
+# 배포 산출물. APK 하나가 56MB 라 GitHub 파일 제한에 걸린다. 공개 배포는 Google Drive 로 한다
+배포용/*.apk
+
+# 설정 백업에는 가족 생년월일이 들어 있다
+배포용/설정백업/
+
+# 개발 중 태블릿에서 뽑은 화면 덤프와 스크린샷
+*.png
+folder_picker*.xml
+picker_*.xml
+home_after_exit.xml
+server_*.xml
+upload_done.xml
+window.xml
+v0*.xml
+final_v0*.xml
+dbcheck/
+
+# Kotlin 컴파일러 오류 로그
+.kotlin/
