@@ -35,17 +35,20 @@ private var permissionSetupShown = false
 fun SerotoninApp(factory: AppViewModelFactory, startSlideshow: Boolean = false) {
     val nav = rememberNavController()
     val context = LocalContext.current
-    // 첫 실행이나 초기화 뒤처럼 권한이 빠져 있으면 안내 화면을 먼저 띄운다.
-    // 예약으로 슬라이드쇼를 켜는 중일 때는 사진을 가리면 안 되므로 띄우지 않는다.
-    LaunchedEffect(Unit) {
-        if (!startSlideshow && !permissionSetupShown && !RequiredPermissions.allGranted(context)) {
+    // 홈으로 되돌리기와 권한 안내 띄우기를 **한 효과 안에서 순서대로** 처리한다.
+    //
+    // 예전에는 둘을 따로 두었는데, 권한 화면으로 이동하자마자 다른 효과가
+    // "지금 홈이 아니네" 하고 홈으로 되돌려 버려 **안내 화면이 한 번도 뜨지 않았다.**
+    // 새로 설치한 사람이 가장 먼저 봐야 할 화면이라 조용히 사라지면 안 된다.
+    LaunchedEffect(startSlideshow) {
+        // 예약으로 슬라이드쇼를 켜는 중이면 사진을 가리면 안 되므로 아무것도 하지 않는다.
+        if (startSlideshow) return@LaunchedEffect
+        if (nav.currentDestination?.route != Route.HOME) {
+            nav.navigate(Route.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
+        }
+        if (!permissionSetupShown && !RequiredPermissions.allGranted(context)) {
             permissionSetupShown = true
             nav.navigate(Route.PERMISSION_SETUP)
-        }
-    }
-    LaunchedEffect(startSlideshow) {
-        if (!startSlideshow && nav.currentDestination?.route != Route.HOME) {
-            nav.navigate(Route.HOME) { popUpTo(nav.graph.id) { inclusive = true } }
         }
     }
     // 시간표에 따른 정지는 앱을 닫지 않고 슬라이드쇼만 닫는다.

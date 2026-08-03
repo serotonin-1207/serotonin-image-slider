@@ -5,7 +5,7 @@
 - 제작자: 이은호
 - 문의: serotonin.1207@gmail.com
 - 패키지: `com.serotonin.imageslider`
-- 버전: `1.13.2` (versionCode 65)
+- 버전: `1.13.3` (versionCode 66)
 - 요구사항 원본: `SEROTONIN_IMAGE_SLIDER_SPEC.md`
 - 변경 기록: `CHANGELOG.md`
 
