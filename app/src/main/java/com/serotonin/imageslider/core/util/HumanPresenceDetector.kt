@@ -28,9 +28,12 @@ object HumanPresenceDetector {
         val detector = FaceDetection.getClient(
             FaceDetectorOptions.Builder()
                 .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-                .setMinFaceSize(.12f)
+                // 벽에 둔 태블릿은 얼굴이 화면에서 작게 잡힌다. 너무 큰 얼굴만
+                // 허용하면 가까이 와도 화면 보호가 풀리지 않는 것처럼 보인다.
+                .setMinFaceSize(.05f)
                 .build(),
         )
+        val motionDetector = LumaMotionDetector()
         val providerFuture = ProcessCameraProvider.getInstance(context)
         var provider: ProcessCameraProvider? = null
         var analysis: ImageAnalysis? = null
@@ -46,11 +49,11 @@ object HumanPresenceDetector {
                     .build().also { useCase ->
                         useCase.setAnalyzer(executor) { proxy ->
                             val now = System.currentTimeMillis()
-                            if (now - lastAnalyzedAt < 900 || !processing.compareAndSet(false, true)) {
+                            if (now - lastAnalyzedAt < 600 || !processing.compareAndSet(false, true)) {
                                 proxy.close(); return@setAnalyzer
                             }
                             lastAnalyzedAt = now
-                            analyze(proxy, detector, mainExecutor, onPersonDetected) { processing.set(false) }
+                            analyze(proxy, detector, motionDetector, mainExecutor, onPersonDetected) { processing.set(false) }
                         }
                     }
                 provider?.unbindAll()
@@ -72,12 +75,26 @@ object HumanPresenceDetector {
     private fun analyze(
         proxy: ImageProxy,
         detector: com.google.mlkit.vision.face.FaceDetector,
+        motionDetector: LumaMotionDetector,
         mainExecutor: java.util.concurrent.Executor,
         onDetected: () -> Unit,
         onComplete: () -> Unit,
     ) {
         val mediaImage = proxy.image
         if (mediaImage == null) { proxy.close(); onComplete(); return }
+        // 얼굴이 작거나 옆을 보고 있어 ML Kit가 놓치더라도, 카메라 가까이에서
+        // 생긴 큰 움직임은 사람이 돌아온 보조 신호로 사용한다. 프레임은 저장하지 않는다.
+        val plane = proxy.planes.firstOrNull()
+        if (plane != null && motionDetector.observe(
+                buffer = plane.buffer,
+                width = proxy.width,
+                height = proxy.height,
+                rowStride = plane.rowStride,
+                pixelStride = plane.pixelStride,
+            )
+        ) {
+            mainExecutor.execute(onDetected)
+        }
         val image = InputImage.fromMediaImage(mediaImage, proxy.imageInfo.rotationDegrees)
         detector.process(image)
             .addOnSuccessListener(mainExecutor) { faces -> if (faces.isNotEmpty()) onDetected() }

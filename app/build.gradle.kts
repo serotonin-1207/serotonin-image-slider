@@ -39,8 +39,8 @@ android {
         applicationId = "com.serotonin.imageslider"
         minSdk = 23
         targetSdk = 36
-        versionCode = 70
-        versionName = "1.15.0"
+        versionCode = 71
+        versionName = "1.15.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
