@@ -86,6 +86,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 import android.util.Log
+import android.view.WindowManager
 
 @Composable
 fun SlideshowScreen(viewModel: SlideshowViewModel, onBack: () -> Unit) {
@@ -197,8 +198,10 @@ fun SlideshowScreen(viewModel: SlideshowViewModel, onBack: () -> Unit) {
     DisposableEffect(state.settings.landscapeOrientation) {
         val activity = context as? Activity
         val previous = activity?.requestedOrientation
-        view.keepScreenOn = true
         val window = activity?.window
+        // 사람 감지 화면 보호는 실제 전원 끄기가 아니라 검은 화면이다. 창 자체를
+        // 계속 깨어 있게 해야 Activity와 전면 카메라가 멈추지 않고 사람을 다시 본다.
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (window != null) WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         controller?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -212,7 +215,7 @@ fun SlideshowScreen(viewModel: SlideshowViewModel, onBack: () -> Unit) {
             ActivityInfo.SCREEN_ORIENTATION_USER
         }
         onDispose {
-            view.keepScreenOn = false
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             controller?.show(WindowInsetsCompat.Type.systemBars())
             if (window != null) WindowCompat.setDecorFitsSystemWindows(window, true)
             if (previous != null) activity?.requestedOrientation = previous
@@ -222,13 +225,8 @@ fun SlideshowScreen(viewModel: SlideshowViewModel, onBack: () -> Unit) {
         val window = (context as? Activity)?.window
         val oldBrightness = window?.attributes?.screenBrightness ?: -1f
         window?.attributes = window?.attributes?.apply { screenBrightness = if (blackedOut) .01f else if (dimmed) .12f else -1f }
-        // Album playback always keeps the display awake. Screen protection is only a visual overlay.
-        view.keepScreenOn = true
         onDispose {
             window?.attributes = window?.attributes?.apply { screenBrightness = oldBrightness }
-            // 슬라이드쇼를 나가면 화면 켜 두기를 반드시 풀어야 한다.
-            // 켠 채로 두면 휴식 시간에도 화면이 꺼지지 않는다.
-            view.keepScreenOn = false
         }
     }
     // 음악 시간표를 주기적으로 다시 본다.

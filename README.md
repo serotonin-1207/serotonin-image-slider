@@ -1,6 +1,6 @@
 # Serotonin Image Slider
 
-> 현재 버전: **1.15.0** (versionCode 70)
+> 현재 버전: **1.15.1** (versionCode 71)
 
 ### 업데이트 알림
 
@@ -13,7 +13,7 @@
 - 제작자: 이은호
 - 문의: serotonin.1207@gmail.com
 - 패키지: `com.serotonin.imageslider`
-- 버전: `1.15.0` (versionCode 70)
+- 버전: `1.15.1` (versionCode 71)
 - 요구사항 원본: `SEROTONIN_IMAGE_SLIDER_SPEC.md`
 - 변경 기록: `CHANGELOG.md`
 

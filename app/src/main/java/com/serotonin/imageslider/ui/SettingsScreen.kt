@@ -307,7 +307,7 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                     PermissionAction(
                         title = "전면 카메라 권한",
                         granted = cameraGranted,
-                        description = "얼굴의 존재 여부만 태블릿 안에서 판별합니다. 영상과 얼굴 정보는 저장하거나 전송하지 않습니다.",
+                        description = "얼굴과 가까이 다가오는 움직임을 태블릿 안에서만 판별합니다. 영상과 얼굴 정보는 저장하거나 전송하지 않습니다.",
                     ) { cameraPermission.launch(Manifest.permission.CAMERA) }
                     Text(
                         if (settings.personDetectionEnabled && cameraGranted) "사람을 마지막으로 본 뒤 ${settings.personAbsenceMinutes}분이 지나면 검은 화면이 나타나고, 다시 감지하면 즉시 밝아집니다. 재생은 계속됩니다."
