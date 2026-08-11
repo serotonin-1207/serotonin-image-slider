@@ -12,9 +12,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
@@ -107,6 +110,12 @@ fun SlideshowScreen(viewModel: SlideshowViewModel, onBack: () -> Unit) {
     // 이 영상에서만 유효한 소리 설정. 슬라이드가 바뀌면 저절로 사라져 기본값으로 돌아간다.
     var videoSoundOverride by remember(state.current?.uri) { mutableStateOf<Boolean?>(null) }
     var videoProgress by remember { mutableStateOf<VideoProgress?>(null) }
+    // 지우기 확인 창. 대상을 담고 있으면 열려 있는 것이다.
+    var deleteConfirmTarget by remember { mutableStateOf<MediaRecord?>(null) }
+    var musicDeleteTarget by remember { mutableStateOf<MediaRecord?>(null) }
+    var musicListVisible by remember { mutableStateOf(false) }
+    val musicTracks by viewModel.musicItems.collectAsStateWithLifecycle()
+    val trashMessage by viewModel.trashMessage.collectAsStateWithLifecycle()
     // 태블릿 자체 소리. 옆면 볼륨 버튼으로 바뀔 수도 있어 주기적으로 다시 읽는다.
     var deviceVolume by remember { mutableIntStateOf(DeviceVolume.percent(context)) }
     LaunchedEffect(Unit) {
@@ -194,7 +203,14 @@ fun SlideshowScreen(viewModel: SlideshowViewModel, onBack: () -> Unit) {
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         controller?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller?.hide(WindowInsetsCompat.Type.systemBars())
-        if (state.settings.landscapeOrientation) activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        // 켜져 있으면 가로로 고정하고, 꺼져 있으면 **태블릿의 자동 회전 스위치를 따른다**.
+        // 예전에는 꺼져 있을 때 아무것도 지정하지 않아 매니페스트의 landscape 가 그대로 남았고,
+        // 그래서 태블릿을 돌려도 화면이 따라오지 않았다.
+        activity?.requestedOrientation = if (state.settings.landscapeOrientation) {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_USER
+        }
         onDispose {
             view.keepScreenOn = false
             controller?.show(WindowInsetsCompat.Type.systemBars())
@@ -422,7 +438,16 @@ fun SlideshowScreen(viewModel: SlideshowViewModel, onBack: () -> Unit) {
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Icon(Icons.Default.Radio, null, tint = Color.White, modifier = Modifier.size(17.dp))
-                            Text(if (music.title.isBlank()) "음악 준비 중…" else music.title, color = Color.White, maxLines = 1, style = MaterialTheme.typography.labelSmall, modifier = Modifier.widthIn(max = 220.dp))
+                            // 곡 제목이 길면 잘려서 무슨 곡인지 알 수 없다. 흘려서 끝까지 보여 준다.
+                            Text(
+                                if (music.title.isBlank()) "음악 준비 중…" else music.title,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.widthIn(max = 220.dp).basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1_200, repeatDelayMillis = 1_600),
+                            )
+                            CompactRadioButton(Icons.AutoMirrored.Filled.QueueMusic, "음악 목록") { musicListVisible = true }
                             CompactRadioButton(Icons.Default.SkipPrevious, "이전 곡") { MusicPlaybackService.send(context, MusicPlaybackService.ACTION_PREVIOUS) }
                             CompactRadioButton(if (music.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, if (music.isPlaying) "음악 일시정지" else "음악 재생") { MusicPlaybackService.send(context, MusicPlaybackService.ACTION_TOGGLE) }
                             CompactRadioButton(Icons.Default.SkipNext, "다음 곡") { MusicPlaybackService.send(context, MusicPlaybackService.ACTION_NEXT) }
@@ -475,9 +500,71 @@ fun SlideshowScreen(viewModel: SlideshowViewModel, onBack: () -> Unit) {
                 ControlButton(if (state.paused) Icons.Default.PlayArrow else Icons.Default.Pause, if (state.paused) "재생" else "일시정지", viewModel::togglePause)
                 ControlButton(Icons.Default.SkipNext, "다음 사진", viewModel::next)
                 ControlButton(Icons.Default.VisibilityOff, "현재 항목 숨김", viewModel::hideCurrent)
+                ControlButton(Icons.Default.DeleteOutline, "현재 사진 삭제") { deleteConfirmTarget = state.current }
                 ControlButton(Icons.Default.MusicNote, "음악 재생") { MusicPlaybackService.send(context, MusicPlaybackService.ACTION_PLAY) }
                 ControlButton(Icons.Default.MusicOff, "음악 정지") { MusicPlaybackService.send(context, MusicPlaybackService.ACTION_STOP) }
             }
+        }
+
+        // 지우기는 되돌리기 어려운 일이라 반드시 한 번 더 묻는다. 어르신이 쓰는 물건이라
+        // 무엇을 지우는지 이름으로 분명히 밝히고, 휴지통에서 되살릴 수 있다는 것도 알린다.
+        deleteConfirmTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { deleteConfirmTarget = null },
+                icon = { Icon(Icons.Default.DeleteOutline, null) },
+                title = { Text(if (target.mimeType?.startsWith("video/") == true) "이 영상을 지울까요?" else "이 사진을 지울까요?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(target.displayName, style = MaterialTheme.typography.titleSmall)
+                        Text("태블릿에서 원본이 사라집니다. 30일 동안은 설정 → 진단·백업의 휴지통에서 되돌릴 수 있습니다.")
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { deleteConfirmTarget = null; viewModel.deleteCurrent() }) { Text("지우기") }
+                },
+                dismissButton = { TextButton(onClick = { deleteConfirmTarget = null }) { Text("그만두기") } },
+            )
+        }
+
+        if (musicListVisible) {
+            MusicListDialog(
+                tracks = musicTracks,
+                playingTitle = music.title,
+                onPlay = { index -> MusicPlaybackService.playIndex(context, index) },
+                onDelete = { record -> musicDeleteTarget = record },
+                onDismiss = { musicListVisible = false },
+            )
+        }
+
+        musicDeleteTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { musicDeleteTarget = null },
+                icon = { Icon(Icons.Default.DeleteOutline, null) },
+                title = { Text("이 음악을 지울까요?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(target.displayName, style = MaterialTheme.typography.titleSmall)
+                        Text("태블릿에서 원본이 사라집니다. 30일 동안은 설정 → 진단·백업의 휴지통에서 되돌릴 수 있습니다.")
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { musicDeleteTarget = null; viewModel.deleteMusic(target) }) { Text("지우기") }
+                },
+                dismissButton = { TextButton(onClick = { musicDeleteTarget = null }) { Text("그만두기") } },
+            )
+        }
+
+        trashMessage?.let { message ->
+            Text(
+                message,
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.align(Alignment.TopCenter)
+                    .padding(top = 84.dp)
+                    .background(Color.Black.copy(alpha = .78f), MaterialTheme.shapes.medium)
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+            )
+            LaunchedEffect(message) { delay(4_000); viewModel.clearTrashMessage() }
         }
         if (blackedOut) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -487,6 +574,68 @@ fun SlideshowScreen(viewModel: SlideshowViewModel, onBack: () -> Unit) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .52f)))
         }
     }
+}
+
+/**
+ * 음악 목록 창.
+ *
+ * 미니 라디오에는 「이전 곡·다음 곡」밖에 없어서 원하는 곡으로 가려면 여러 번 눌러야 했다.
+ * 목록을 통째로 보여 주고 눌러서 바로 트는 편이 낫다.
+ *
+ * 지금 나오는 곡은 제목으로 찾는다. 재생목록 순서와 화면 목록 순서가 같은 저장소에서
+ * 나오지만, 무작위 재생 중에는 번호가 아니라 제목으로 맞추는 쪽이 확실하다.
+ */
+@Composable
+private fun MusicListDialog(
+    tracks: List<MediaRecord>,
+    playingTitle: String,
+    onPlay: (Int) -> Unit,
+    onDelete: (MediaRecord) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
+        title = { Text("음악 목록 · ${tracks.size}곡") },
+        text = {
+            if (tracks.isEmpty()) {
+                Text("음악 파일이 없습니다. 홈 화면에서 음악 폴더를 지정해 주세요.")
+            } else {
+                androidx.compose.foundation.lazy.LazyColumn(
+                    Modifier.heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    itemsIndexed(tracks, key = { _, record -> record.uri }) { index, record ->
+                        val playing = record.displayName == playingTitle
+                        Row(
+                            Modifier.fillMaxWidth().clickable { onPlay(index) }.padding(vertical = 10.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                if (playing) Icons.Default.VolumeUp else Icons.Default.PlayArrow,
+                                null,
+                                tint = if (playing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                record.displayName,
+                                Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (playing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                            IconButton(onClick = { onDelete(record) }) {
+                                Icon(Icons.Default.DeleteOutline, "${record.displayName} 지우기", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
+    )
 }
 
 @Composable
@@ -932,6 +1081,7 @@ private data class VideoProgress(
 )
 
 @Composable
+@android.annotation.SuppressLint("UnsafeOptInUsageError")
 private fun VideoSlide(
     media: MediaRecord,
     paused: Boolean,

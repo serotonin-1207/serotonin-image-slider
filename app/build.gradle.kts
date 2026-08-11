@@ -11,7 +11,7 @@ val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
         // BOM 이 붙어 있으면 첫 키 이름이 깨져 서명이 조용히 빠진다. reader 로 읽고 BOM 을 떼어낸다.
-        keystorePropertiesFile.reader(Charsets.UTF_8).use { load(it.readText().removePrefix("﻿").reader()) }
+        keystorePropertiesFile.reader(Charsets.UTF_8).use { load(it.readText().removePrefix("\uFEFF").reader()) }
     }
 }
 val hasReleaseKeystore = keystoreProperties.getProperty("storeFile")
@@ -39,8 +39,8 @@ android {
         applicationId = "com.serotonin.imageslider"
         minSdk = 23
         targetSdk = 36
-        versionCode = 66
-        versionName = "1.13.3"
+        versionCode = 69
+        versionName = "1.14.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

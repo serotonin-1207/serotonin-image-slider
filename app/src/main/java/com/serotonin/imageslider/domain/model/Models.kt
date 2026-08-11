@@ -128,6 +128,18 @@ data class AppSettings(
     val showYearsAgoToday: Boolean = false,
     /** 「몇 년 전 오늘」 사진을 재생목록 사이사이에 끼워 더 자주 보이게 한다. */
     val yearsAgoTodayBoost: Boolean = true,
+    /**
+     * 시간대별 음악 크기. `HH:mm-HH:mm=NN` 을 `;` 로 이은 문자열이며 `VolumeSchedule` 이 읽는다.
+     * 걸리는 구간이 없으면 [musicVolumePercent] 를 쓴다.
+     */
+    val musicVolumeSchedule: String = "",
+    /** 배터리가 바닥나기 전에 스스로 멈추고 충전을 기다린다. */
+    val batterySaverEnabled: Boolean = true,
+    val batteryStopPercent: Int = 15,
+    /** 되돌아오는 값은 멈추는 값보다 높아야 한다. `BatteryGuard.normalizeResume` 이 보정한다. */
+    val batteryResumePercent: Int = 40,
+    /** 휴지통 보관 기간(일). 지나면 자동으로 완전히 지운다. */
+    val trashRetentionDays: Int = 30,
     val showFamilyAges: Boolean = false,
     /** `이름|yyyy-MM-dd` 항목을 `;`로 이어 붙인 문자열. FamilyAges 로 인코딩·디코딩한다. */
     val familyMembers: String = "",

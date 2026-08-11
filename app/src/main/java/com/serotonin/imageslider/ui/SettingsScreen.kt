@@ -58,7 +58,14 @@ import com.serotonin.imageslider.core.util.FamilyMember
 import com.serotonin.imageslider.core.util.KoreanLunar
 import com.serotonin.imageslider.core.util.ScreenOff
 import com.serotonin.imageslider.core.util.WeeklyBreakSchedule
+import com.serotonin.imageslider.core.util.BatteryGuard
+import com.serotonin.imageslider.core.util.VolumeSchedule
+import com.serotonin.imageslider.control.BatteryRest
+import com.serotonin.imageslider.media.MediaTrash
 import com.serotonin.imageslider.upload.WirelessPhotoUploadServer
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import android.os.StatFs
@@ -81,6 +88,16 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
     val backupMessage by viewModel.backupMessage.collectAsStateWithLifecycle()
     val videoIssue by VideoPlaybackDiagnostics.lastIssue.collectAsStateWithLifecycle()
     val hasErrorLogs by ErrorLogStore.hasLogs.collectAsStateWithLifecycle()
+    val batteryStatus by BatteryRest.status.collectAsStateWithLifecycle()
+    // 휴지통은 파일이라 흐름으로 오지 않는다. 화면에 들어올 때 한 번 읽고, 바꿀 때마다 다시 읽는다.
+    var trashItems by remember { mutableStateOf<List<MediaTrash.Item>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        // 보관 기간이 지난 것을 먼저 치우고 목록을 만든다.
+        withContext(Dispatchers.IO) {
+            MediaTrash.purgeExpired(context, viewModel.settings.value.trashRetentionDays)
+            trashItems = MediaTrash.list(context)
+        }
+    }
     fun hasExactAlarmPermission() = Build.VERSION.SDK_INT < 31 || context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
     fun isBatteryExempt() = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
     var exactAlarmGranted by remember { mutableStateOf(hasExactAlarmPermission()) }
@@ -269,7 +286,14 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                 }
                 5 -> {
                 SettingsCard("시스템 설정", HelpText.SYSTEM) {
-                    ToggleRow("가로 화면", settings.landscapeOrientation) { viewModel.update { s -> s.copy(landscapeOrientation = it) } }
+                    ToggleRow("가로 화면으로 고정", settings.landscapeOrientation) { viewModel.update { s -> s.copy(landscapeOrientation = it) } }
+                    Text(
+                        if (settings.landscapeOrientation)
+                            "태블릿을 돌려도 항상 가로로 보입니다. 벽에 고정해 두고 쓰실 때 좋습니다.\n돌려서 세로로도 보시려면 이 항목을 꺼 주세요."
+                        else
+                            "태블릿을 돌리면 화면도 따라 돕니다. 태블릿 자체의 «화면 자동 회전»도 함께 켜져 있어야 합니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                     ToggleRow("사람 감지 화면 보호", settings.personDetectionEnabled) { enabled ->
                         if (enabled && !cameraGranted) cameraPermission.launch(Manifest.permission.CAMERA)
                         viewModel.update { it.copy(personDetectionEnabled = enabled) }
@@ -342,6 +366,37 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
+                SettingsCard("배터리가 부족할 때", HelpText.BATTERY) {
+                    ToggleRow("배터리 절약 대기", settings.batterySaverEnabled) { viewModel.update { s -> s.copy(batterySaverEnabled = it) } }
+                    Text(
+                        "충전기가 빠졌거나 정전이 나서 배터리가 바닥나기 전에, 재생을 멈추고 화면을 끈 채 충전을 기다립니다. 알림으로 충전을 부탁합니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (settings.batterySaverEnabled) {
+                        StepperRow(
+                            "이 잔량에서 멈춤",
+                            "${settings.batteryStopPercent}%",
+                            { viewModel.update { it.copy(batteryStopPercent = (it.batteryStopPercent - 5).coerceAtLeast(5)) } },
+                            { viewModel.update { it.copy(batteryStopPercent = (it.batteryStopPercent + 5).coerceAtMost(90)) } },
+                        )
+                        StepperRow(
+                            "이 잔량에서 다시 시작",
+                            "${BatteryGuard.normalizeResume(settings.batteryStopPercent, settings.batteryResumePercent)}%",
+                            { viewModel.update { it.copy(batteryResumePercent = (it.batteryResumePercent - 5).coerceAtLeast(10)) } },
+                            { viewModel.update { it.copy(batteryResumePercent = (it.batteryResumePercent + 5).coerceAtMost(100)) } },
+                        )
+                        Text(
+                            "다시 시작하는 값은 멈추는 값보다 높아야 합니다. 두 값이 붙어 있으면 그 언저리에서 켜졌다 꺼졌다를 반복하기 때문에, 낮게 지정해도 자동으로 올려 잡습니다.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            if (batteryStatus.resting) "지금 배터리 절약 대기 중입니다 · ${batteryStatus.message}"
+                            else "지금은 정상 운영 중입니다.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (batteryStatus.resting) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
                 SettingsCard("휴식·종료 시 화면 끄기", HelpText.SCHEDULE) {
                     ToggleRow("화면도 함께 끄기", settings.screenOffOnBreak) { value -> viewModel.update { it.copy(screenOffOnBreak = value) } }
                     Text(
@@ -394,7 +449,12 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                         { viewModel.update { it.copy(fadeOutDurationMs = (it.fadeOutDurationMs + 500).coerceAtMost(10_000)) } },
                     )
                     ToggleRow("현재 재생곡 표시", settings.showNowPlaying) { viewModel.update { s -> s.copy(showNowPlaying = it) } }
-                    Text("슬라이드쇼 아래쪽에 반투명 미니 라디오를 표시합니다.", style = MaterialTheme.typography.bodySmall)
+                    Text("슬라이드쇼 아래쪽에 반투명 미니 라디오를 표시합니다. 제목이 길면 흘러가며 끝까지 보여 줍니다.", style = MaterialTheme.typography.bodySmall)
+                }
+                SettingsCard("시간대별 음악 크기", HelpText.VOLUME_SCHEDULE) {
+                    VolumeScheduleEditor(settings.musicVolumeSchedule, settings.musicVolumePercent) { value ->
+                        viewModel.update { it.copy(musicVolumeSchedule = value) }
+                    }
                 }
                 }
                 6 -> {
@@ -435,6 +495,76 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                     OutlinedButton(onClick = { importBackup.launch(arrayOf("application/json", "text/plain")) }, modifier = Modifier.fillMaxWidth()) { Text("백업 파일에서 복원") }
                     Text("Android 보안상 사진·음악 폴더 권한은 새 기기에서 다시 선택해야 합니다.", style = MaterialTheme.typography.bodySmall)
                     backupMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
+                }
+                SettingsCard("휴지통", HelpText.TRASH) {
+                    Text(
+                        "슬라이드쇼에서 지운 사진·영상·음악이 여기에 담깁니다. ${settings.trashRetentionDays}일이 지나면 저절로 완전히 지워집니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    StepperRow(
+                        "보관 기간",
+                        "${settings.trashRetentionDays}일",
+                        { viewModel.update { it.copy(trashRetentionDays = (it.trashRetentionDays - 5).coerceAtLeast(1)) } },
+                        { viewModel.update { it.copy(trashRetentionDays = (it.trashRetentionDays + 5).coerceAtMost(365)) } },
+                    )
+                    HorizontalDivider()
+                    if (trashItems.isEmpty()) {
+                        Text("휴지통이 비어 있습니다.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text(
+                            "${trashItems.size}개 · 약 ${(trashItems.sumOf { it.size } / (1024L * 1024)).coerceAtLeast(1)}MB 차지",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        trashItems.forEach { item ->
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(item.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${if (item.type == MediaType.MUSIC) "음악" else if (item.isVideo) "영상" else "사진"} · ${item.deletedAtText} 삭제",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            scope.launch {
+                                                val result = withContext(Dispatchers.IO) { MediaTrash.restore(context, item.id) }
+                                                trashItems = withContext(Dispatchers.IO) { MediaTrash.list(context) }
+                                                WirelessPhotoUploadServer.notifyMediaChanged()
+                                                Toast.makeText(
+                                                    context,
+                                                    result.fold({ "${item.name} 을(를) 되돌렸습니다. Serotonin Image Slider 폴더에 있습니다." }, { it.message ?: "되돌리지 못했습니다." }),
+                                                    Toast.LENGTH_LONG,
+                                                ).show()
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("되돌리기") }
+                                    OutlinedButton(
+                                        onClick = {
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) { MediaTrash.deleteForever(context, item.id) }
+                                                trashItems = withContext(Dispatchers.IO) { MediaTrash.list(context) }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("완전 삭제") }
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { MediaTrash.emptyAll(context) }
+                                    trashItems = emptyList()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("휴지통 비우기") }
+                    }
+                    Text(
+                        "되돌린 파일은 원래 폴더가 아니라 DCIM(음악은 Music)의 Serotonin Image Slider 폴더로 돌아옵니다. 원래 폴더는 권한이 풀려 있을 수 있어 확실하지 않기 때문입니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 }
                 4 -> {
@@ -796,6 +926,65 @@ private fun TimeRange(label: String, start: String, end: String, onStart: (Strin
         WheelTimePicker("시작", start, onStart)
         WheelTimePicker("종료", end, onEnd)
         Text("숫자를 위아래로 굴려서 맞춥니다.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/**
+ * 시간대별 음악 크기 편집기.
+ *
+ * 요일별 휴식 편집기와 같은 모양으로 만들었다. 낮에는 크게 밤에는 작게 두려는 것이라
+ * 「저녁에 조용히」 같은 버튼 하나로 흔한 경우를 바로 넣을 수 있게 했다.
+ */
+@Composable
+private fun VolumeScheduleEditor(value: String, fallbackPercent: Int, onChange: (String) -> Unit) {
+    val entries = VolumeSchedule.parse(value)
+    val active = VolumeSchedule.activeEntry(value, LocalTime.now())
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "시간대를 정해 두면 그 시간에는 음악 크기가 저절로 바뀝니다. 어디에도 걸리지 않는 시간에는 평소 음량(${fallbackPercent}%)을 씁니다.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            active?.let { "지금은 ${it.start}~${it.end} 구간이라 ${it.percent}% 로 나옵니다." } ?: "지금은 걸리는 구간이 없어 평소 음량 ${fallbackPercent}% 로 나옵니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        entries.forEachIndexed { index, entry ->
+            HorizontalDivider()
+            TimeRange(
+                "${index + 1}번 구간",
+                entry.start.toString(),
+                entry.end.toString(),
+                onStart = { text ->
+                    onChange(VolumeSchedule.encode(entries.toMutableList().also { it[index] = entry.copy(start = LocalTime.parse(text)) }))
+                },
+                onEnd = { text ->
+                    onChange(VolumeSchedule.encode(entries.toMutableList().also { it[index] = entry.copy(end = LocalTime.parse(text)) }))
+                },
+            )
+            StepperRow(
+                "이 시간의 음량",
+                "${entry.percent}%",
+                { onChange(VolumeSchedule.encode(entries.toMutableList().also { it[index] = entry.copy(percent = (entry.percent - 5).coerceAtLeast(0)) })) },
+                { onChange(VolumeSchedule.encode(entries.toMutableList().also { it[index] = entry.copy(percent = (entry.percent + 5).coerceAtMost(100)) })) },
+            )
+            OutlinedButton(
+                onClick = { onChange(VolumeSchedule.encode(entries.filterIndexed { i, _ -> i != index })) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("${index + 1}번 구간 지우기") }
+        }
+        if (entries.size < VolumeSchedule.MAX_ENTRIES) {
+            HorizontalDivider()
+            Button(
+                onClick = {
+                    onChange(VolumeSchedule.encode(entries + VolumeSchedule.Entry(LocalTime.of(22, 0), LocalTime.of(7, 0), 25)))
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("시간대 추가") }
+        }
+        if (entries.isNotEmpty()) {
+            Text("구간이 겹치면 위에 있는 것이 이깁니다. 밤을 가로지르는 시간(22:00~07:00)도 됩니다.", style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 

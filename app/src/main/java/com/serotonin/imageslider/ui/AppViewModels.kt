@@ -14,6 +14,7 @@ import com.serotonin.imageslider.data.repository.MediaCountCache
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import com.serotonin.imageslider.core.util.PlaylistPlanner
 
 data class HomeUiState(
@@ -203,6 +204,55 @@ class SlideshowViewModel(
 
 
     fun hideCurrent() = viewModelScope.launch { mutableState.value.current?.uri?.let { mediaRepository.hide(it) } }
+
+    /** 음악 목록 창에 쓴다. 서비스가 안 떠 있어도 목록은 보여야 하므로 저장소에서 직접 읽는다. */
+    val musicItems: StateFlow<List<MediaRecord>> = mediaRepository.observe(MediaType.MUSIC)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val mutableTrashMessage = MutableStateFlow<String?>(null)
+    val trashMessage: StateFlow<String?> = mutableTrashMessage.asStateFlow()
+    fun clearTrashMessage() { mutableTrashMessage.value = null }
+
+    /**
+     * 지금 보고 있는 사진·영상을 휴지통으로 보낸다.
+     *
+     * 목록에서 빼는 일은 따로 하지 않는다. 원본이 사라지면 폴더를 다시 훑을 때
+     * 저절로 빠지기 때문이다. 다만 그때까지 없는 사진을 띄우고 있으면 검게 보이므로
+     * **먼저 다음 사진으로 넘긴다.**
+     */
+    fun deleteCurrent() = viewModelScope.launch {
+        val target = mutableState.value.current ?: return@launch
+        if (mutableState.value.items.size > 1) next()
+        val result = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.serotonin.imageslider.media.MediaTrash
+                .moveToTrash(context, target.uri, target.displayName, target.mimeType, MediaType.PHOTO)
+        }
+        mutableTrashMessage.value = result.fold(
+            onSuccess = { "${target.displayName} 을(를) 휴지통으로 보냈습니다. 설정 → 진단·백업에서 되돌릴 수 있습니다." },
+            onFailure = { it.message ?: "삭제하지 못했습니다." },
+        )
+        if (result.isSuccess) {
+            com.serotonin.imageslider.upload.WirelessPhotoUploadServer.notifyMediaChanged()
+            mutableState.update { state -> state.copy(items = state.items.filterNot { it.uri == target.uri }) }
+        }
+    }
+
+    /** 음악 한 곡을 휴지통으로 보낸다. 재생 중이던 곡이면 재생목록을 다시 읽어 건너뛴다. */
+    fun deleteMusic(record: MediaRecord) = viewModelScope.launch {
+        val result = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.serotonin.imageslider.media.MediaTrash
+                .moveToTrash(context, record.uri, record.displayName, record.mimeType, MediaType.MUSIC)
+        }
+        mutableTrashMessage.value = result.fold(
+            onSuccess = { "${record.displayName} 을(를) 휴지통으로 보냈습니다." },
+            onFailure = { it.message ?: "삭제하지 못했습니다." },
+        )
+        if (result.isSuccess) {
+            com.serotonin.imageslider.upload.WirelessPhotoUploadServer.notifyMediaChanged()
+            com.serotonin.imageslider.service.MusicPlaybackService
+                .send(context, com.serotonin.imageslider.service.MusicPlaybackService.ACTION_REFRESH_LIBRARY)
+        }
+    }
     fun adjustMusicVolume(delta: Int) = viewModelScope.launch {
         val current = mutableState.value.settings
         settingsRepository.update(current.copy(musicVolumePercent = (current.musicVolumePercent + delta).coerceIn(0, 100)))

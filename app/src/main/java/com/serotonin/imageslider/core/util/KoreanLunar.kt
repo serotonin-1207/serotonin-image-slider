@@ -1,5 +1,6 @@
 package com.serotonin.imageslider.core.util
 
+import android.annotation.SuppressLint
 import java.time.LocalDate
 
 /**
@@ -23,6 +24,7 @@ object KoreanLunar {
     }
 
     /** 양력 [date] 의 음력 월·일. 윤달이면 [LunarDate.leapMonth] 가 true 다. */
+    @SuppressLint("NewApi")
     fun toLunar(date: LocalDate): LunarDate? {
         if (!available) return null
         return runCatching {

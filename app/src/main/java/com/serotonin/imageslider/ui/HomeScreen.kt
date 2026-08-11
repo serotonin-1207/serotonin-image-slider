@@ -87,6 +87,7 @@ fun HomeScreen(
     var missingPermissions by remember {
         mutableStateOf(com.serotonin.imageslider.core.util.RequiredPermissions.missing(context))
     }
+    val batteryStatus by com.serotonin.imageslider.control.BatteryRest.status.collectAsStateWithLifecycle()
     DisposableEffect(homeLifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
@@ -139,6 +140,10 @@ fun HomeScreen(
                 )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                // 배터리가 바닥나 쉬는 중이면 알림만으로는 놓치기 쉽다. 홈에도 크게 띄운다.
+                if (batteryStatus.resting) {
+                    BatteryRestCard(batteryStatus.message)
+                }
                 // 권한이 빠지면 "가끔 안 켜진다"로만 나타나 원인을 못 찾는다. 홈에서 먼저 알린다.
                 if (missingPermissions.isNotEmpty()) {
                     PermissionWarningCard(missingPermissions.map { it.title }, onPermissionSetup)
@@ -280,6 +285,33 @@ private fun PermissionWarningCard(missingTitles: List<String>, onSetup: () -> Un
         Button(onClick = onSetup, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp)) {
             Text("설정 마치기", style = MaterialTheme.typography.titleMedium)
         }
+    }
+}
+
+/**
+ * 배터리가 부족해 쉬는 중임을 알린다.
+ *
+ * 알림만 띄우면 알림 그늘에 가려 못 보고 지나칠 수 있다. 액자를 지나다 화면을 켜 보는
+ * 것만으로 「충전기를 꽂아야 한다」를 알 수 있어야 한다.
+ */
+@Composable
+private fun BatteryRestCard(message: String) {
+    Column(
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge)
+            .background(Color(0xFFB3261E).copy(alpha = .10f))
+            .border(2.dp, Color(0xFFB3261E).copy(alpha = .55f), MaterialTheme.shapes.extraLarge)
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFB3261E))
+            Text("충전기를 꽂아 주세요", style = MaterialTheme.typography.titleLarge, color = Color(0xFFB3261E))
+        }
+        Text(message, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            "배터리를 아끼려고 재생을 멈추고 기다리는 중입니다. 충전이 되면 시간표를 확인한 뒤 저절로 다시 시작합니다.",
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 

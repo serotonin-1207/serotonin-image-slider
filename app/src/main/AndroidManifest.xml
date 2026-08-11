@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
@@ -23,10 +24,19 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.SerotoninImageSlider">
+        <!--
+          화면 방향은 매니페스트에서 못 박지 않고 앱 설정(landscapeOrientation)이 정한다.
+          예전에는 여기에 landscape 가 박혀 있어, 설정을 꺼도 태블릿을 돌리면 화면이 따라오지 않았다.
+
+          configChanges 가 없으면 화면을 돌릴 때 Activity 가 다시 만들어진다.
+          이 앱은 onCreate 에서 일부러 홈 화면부터 다시 그리므로(kiosk 성격),
+          그대로 두면 태블릿을 돌릴 때마다 슬라이드쇼가 끊기고 홈으로 튕긴다.
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:screenOrientation="landscape"
+            android:screenOrientation="user"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:showWhenLocked="true"
             android:turnScreenOn="true">
             <intent-filter>

@@ -78,6 +78,11 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
         val showBirthdayGreeting = booleanPreferencesKey("show_birthday_greeting")
         val screenOffOnBreak = booleanPreferencesKey("screen_off_on_break")
         val preventDeepSleep = booleanPreferencesKey("prevent_deep_sleep")
+        val musicVolumeSchedule = stringPreferencesKey("music_volume_schedule")
+        val batterySaver = booleanPreferencesKey("battery_saver_enabled")
+        val batteryStop = intPreferencesKey("battery_stop_percent")
+        val batteryResume = intPreferencesKey("battery_resume_percent")
+        val trashRetentionDays = intPreferencesKey("trash_retention_days")
     }
 
     override val settings: Flow<AppSettings> = context.settingsDataStore.data
@@ -146,6 +151,11 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
                 showBirthdayGreeting = p[Keys.showBirthdayGreeting] ?: true,
                 screenOffOnBreak = p[Keys.screenOffOnBreak] ?: true,
                 preventDeepSleep = p[Keys.preventDeepSleep] ?: true,
+                musicVolumeSchedule = p[Keys.musicVolumeSchedule].orEmpty(),
+                batterySaverEnabled = p[Keys.batterySaver] ?: true,
+                batteryStopPercent = (p[Keys.batteryStop] ?: 15).coerceIn(5, 90),
+                batteryResumePercent = (p[Keys.batteryResume] ?: 40).coerceIn(10, 100),
+                trashRetentionDays = (p[Keys.trashRetentionDays] ?: 30).coerceIn(1, 365),
             )
         }
 
@@ -213,6 +223,12 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
             p[Keys.showBirthdayGreeting] = settings.showBirthdayGreeting
             p[Keys.screenOffOnBreak] = settings.screenOffOnBreak
             p[Keys.preventDeepSleep] = settings.preventDeepSleep
+            p[Keys.musicVolumeSchedule] = settings.musicVolumeSchedule.take(240)
+            p[Keys.batterySaver] = settings.batterySaverEnabled
+            p[Keys.batteryStop] = settings.batteryStopPercent.coerceIn(5, 90)
+            p[Keys.batteryResume] = com.serotonin.imageslider.core.util.BatteryGuard
+                .normalizeResume(settings.batteryStopPercent.coerceIn(5, 90), settings.batteryResumePercent)
+            p[Keys.trashRetentionDays] = settings.trashRetentionDays.coerceIn(1, 365)
         }
         com.serotonin.imageslider.backup.AutomaticSettingsBackup.schedule(context, settings)
     }

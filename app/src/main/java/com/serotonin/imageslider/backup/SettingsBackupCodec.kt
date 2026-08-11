@@ -46,6 +46,11 @@ object SettingsBackupCodec {
             put("showBirthdayGreeting", s.showBirthdayGreeting)
             put("screenOffOnBreak", s.screenOffOnBreak)
             put("preventDeepSleep", s.preventDeepSleep)
+            put("musicVolumeSchedule", s.musicVolumeSchedule)
+            put("batterySaverEnabled", s.batterySaverEnabled)
+            put("batteryStopPercent", s.batteryStopPercent)
+            put("batteryResumePercent", s.batteryResumePercent)
+            put("trashRetentionDays", s.trashRetentionDays)
         })
     }.toString(2)
 
@@ -98,6 +103,11 @@ object SettingsBackupCodec {
             showBirthdayGreeting = j.optBoolean("showBirthdayGreeting", current.showBirthdayGreeting),
             screenOffOnBreak = j.optBoolean("screenOffOnBreak", current.screenOffOnBreak),
             preventDeepSleep = j.optBoolean("preventDeepSleep", current.preventDeepSleep),
+            musicVolumeSchedule = j.optString("musicVolumeSchedule", current.musicVolumeSchedule).take(240),
+            batterySaverEnabled = j.optBoolean("batterySaverEnabled", current.batterySaverEnabled),
+            batteryStopPercent = j.optInt("batteryStopPercent", current.batteryStopPercent).coerceIn(5, 90),
+            batteryResumePercent = j.optInt("batteryResumePercent", current.batteryResumePercent).coerceIn(10, 100),
+            trashRetentionDays = j.optInt("trashRetentionDays", current.trashRetentionDays).coerceIn(1, 365),
         )
     }
 }

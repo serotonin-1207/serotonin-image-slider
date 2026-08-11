@@ -83,6 +83,14 @@ object WirelessPhotoUploadServer {
     private val mutableMediaRevision = MutableStateFlow(0)
     val mediaRevision: StateFlow<Int> = mutableMediaRevision.asStateFlow()
 
+    /**
+     * 미디어 파일이 늘거나 줄었음을 알린다. 폴더 스캔 캐시가 버려지고 목록이 다시 만들어진다.
+     *
+     * 업로드·삭제 말고도 휴지통으로 보내거나 되돌릴 때 부른다. 안 부르면 지운 사진이
+     * 캐시에 남아 슬라이드쇼에 계속 나온다.
+     */
+    fun notifyMediaChanged() { mutableMediaRevision.value += 1 }
+
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var appContext: Context? = null
     private var serverJob: Job? = null
@@ -302,6 +310,8 @@ object WirelessPhotoUploadServer {
                 method == "GET" && target.substringBefore('?') == "/api/status" && authorized -> respond(output, 200, "application/json", remoteStatusJson())
                 method == "GET" && target.substringBefore('?') == "/api/settings" && authorized -> respond(output, 200, "application/json; charset=utf-8", settingsJson(context))
                 method == "POST" && target.substringBefore('?') == "/api/settings" && authorized -> saveRemoteSettings(context, input, output, headers)
+                method == "GET" && target.substringBefore('?') == "/api/trash" && authorized -> respond(output, 200, "application/json; charset=utf-8", trashJson(context))
+                method == "POST" && target.substringBefore('?') == "/api/trash" && authorized -> trashAction(context, output, headers["x-trash-action"], headers["x-trash-id"])
                 method == "GET" && target.substringBefore('?') == "/api/gallery" && authorized -> respond(output, 200, "application/json; charset=utf-8", libraryJson(context, MediaType.PHOTO))
                 method == "GET" && target.substringBefore('?') == "/api/library" && authorized -> respond(output, 200, "application/json; charset=utf-8", libraryJson(context, if (queryParameter(target, "type") == "music") MediaType.MUSIC else MediaType.PHOTO))
                 method == "GET" && target.substringBefore('?') == "/thumbnail" && authorized -> serveThumbnail(context, output, queryParameter(target, "id"))
@@ -472,7 +482,12 @@ object WirelessPhotoUploadServer {
                     familyMembers = FamilyAges.encode(
                         FamilyAges.decode(decoded.familyMembers)
                             .map { it.copy(name = FamilyAges.sanitizeName(it.name)) }
-                    )
+                    ),
+                    // 시간대별 음량도 같은 이유로 앱의 파서를 한 번 태운다.
+                    // 망가진 시각이나 범위를 벗어난 값이 그대로 저장되지 않게 하려는 것이다.
+                    musicVolumeSchedule = com.serotonin.imageslider.core.util.VolumeSchedule.encode(
+                        com.serotonin.imageslider.core.util.VolumeSchedule.parse(decoded.musicVolumeSchedule)
+                    ),
                 )
                 repository.update(updated)
                 PlaybackScheduler(app).schedule(updated)
@@ -481,6 +496,36 @@ object WirelessPhotoUploadServer {
         }
         if (result.isSuccess) respond(output, 200, "application/json; charset=utf-8", "{\"ok\":true}")
         else respond(output, 400, "application/json; charset=utf-8", "{\"error\":\"${jsonEscape(result.exceptionOrNull()?.message ?: "설정을 저장하지 못했습니다.")}\"}")
+    }
+
+    private fun trashJson(context: Context): String {
+        val items = runCatching { com.serotonin.imageslider.media.MediaTrash.list(context) }.getOrDefault(emptyList())
+        val entries = items.joinToString(",") { item ->
+            val kind = when {
+                item.type == MediaType.MUSIC -> "음악"
+                item.isVideo -> "영상"
+                else -> "사진"
+            }
+            """{"id":"${jsonEscape(item.id)}","name":"${jsonEscape(item.name)}","kind":"$kind","deletedAt":"${jsonEscape(item.deletedAtText)}","size":${item.size}}"""
+        }
+        return """{"items":[$entries]}"""
+    }
+
+    /** 웹에서 휴지통을 되돌리거나 완전히 지운다. 되돌리면 재생목록도 다시 읽게 한다. */
+    private fun trashAction(context: Context, output: OutputStream, action: String?, id: String?) {
+        if (id.isNullOrBlank()) return respond(output, 400, "application/json; charset=utf-8", "{\"error\":\"항목을 지정하지 않았습니다.\"}")
+        when (action) {
+            "restore" -> {
+                val result = com.serotonin.imageslider.media.MediaTrash.restore(context, id)
+                if (result.isFailure) {
+                    return respond(output, 409, "application/json; charset=utf-8", "{\"error\":\"${jsonEscape(result.exceptionOrNull()?.message ?: "되돌리지 못했습니다.")}\"}")
+                }
+                notifyMediaChanged()
+            }
+            "delete" -> com.serotonin.imageslider.media.MediaTrash.deleteForever(context, id)
+            else -> return respond(output, 400, "application/json; charset=utf-8", "{\"error\":\"알 수 없는 요청입니다.\"}")
+        }
+        respond(output, 200, "application/json; charset=utf-8", "{\"ok\":true}")
     }
 
     private fun respond(output: OutputStream, status: Int, contentType: String, body: String, extraHeaders: Map<String, String> = emptyMap()) {
@@ -814,6 +859,14 @@ object WirelessPhotoUploadServer {
           <div class="row"><label>페이드 인(ms)</label><input name="fadeInDurationMs" type="number" min="0" max="10000" step="100"></div>
           <div class="row"><label>페이드 아웃(ms)</label><input name="fadeOutDurationMs" type="number" min="0" max="10000" step="100"></div>
           <div class="row"><label>재생 음악 표시</label><input name="showNowPlaying" type="checkbox"></div>
+          <p class="hint">곡 제목이 길면 슬라이드쇼의 미니 라디오에서 흘러가며 끝까지 보여 줍니다.</p>
+        </fieldset>
+        <fieldset><legend>시간대별 음악 크기</legend>
+          <p class="hint">정해 둔 시간대에는 음악 크기가 저절로 바뀝니다. 어디에도 걸리지 않는 시간에는 위의 <strong>앱 음악 음량</strong>을 씁니다.<br>
+          <strong>22:00~07:00</strong>처럼 밤을 가로지르는 시간도 됩니다. 시간대가 겹치면 <strong>위에 있는 것</strong>이 이깁니다.</p>
+          <div id="volumeList" class="familyList"></div>
+          <p id="volumeEmpty" class="hint" hidden>정해 둔 시간대가 없습니다. 아래 버튼으로 추가해 주세요.</p>
+          <button type="button" id="volumeAdd" class="addFamily">＋ 시간대 추가</button>
         </fieldset>
         </section>
 
@@ -875,6 +928,14 @@ object WirelessPhotoUploadServer {
           <p class="hint">휴식이 시작되거나 운영 시간이 끝날 때 태블릿 화면까지 끕니다. 가족이 모두 없는 시간에 화면만 켜져 있는 것을 막습니다.<br>
           곧바로 끄려면 태블릿에서 <strong>설정 → 시간 예약 → ‘화면 즉시 끄기 권한’</strong>을 한 번 허용해야 합니다. 보안상 태블릿에서만 허용할 수 있습니다. 허용하지 않으면 태블릿의 화면 꺼짐 시간이 지난 뒤 꺼집니다.</p>
         </fieldset>
+        <fieldset><legend>배터리가 부족할 때</legend>
+          <div class="row"><label>배터리 절약 대기</label><input name="batterySaverEnabled" type="checkbox"></div>
+          <div class="row"><label>이 잔량에서 멈춤(%)</label><input name="batteryStopPercent" type="number" min="5" max="90" step="5"></div>
+          <div class="row"><label>이 잔량에서 다시 시작(%)</label><input name="batteryResumePercent" type="number" min="10" max="100" step="5"></div>
+          <p class="hint">충전기가 빠졌거나 정전이 나서 배터리가 바닥나기 전에, 재생을 멈추고 화면을 끈 채 충전을 기다립니다. 태블릿 알림과 홈 화면으로 충전을 부탁합니다.<br>
+          충전되어 잔량이 회복되면 <strong>그때가 운영 시간인지 다시 확인한 뒤</strong> 알아서 다시 시작합니다.<br>
+          다시 시작하는 값은 멈추는 값보다 <strong>넉넉히 높게</strong> 두세요. 두 값이 붙어 있으면 그 언저리에서 켜졌다 꺼졌다를 반복합니다. 낮게 넣으면 태블릿이 자동으로 올려 잡습니다.</p>
+        </fieldset>
         <fieldset><legend>재부팅 후 자동 시작</legend>
           <div class="row"><label>부팅 후 자동 시작</label><input name="autoStartOnBoot" type="checkbox"></div>
           <p class="hint">태블릿이 재부팅되면 운영 시간과 요일별 휴식을 확인한 뒤 10초 후 자동으로 복구합니다.</p>
@@ -883,7 +944,9 @@ object WirelessPhotoUploadServer {
 
         <section class="panel" data-tab="5" hidden>
         <fieldset><legend>화면·사람 감지</legend>
-          <div class="row"><label>가로 화면</label><input name="landscapeOrientation" type="checkbox"></div>
+          <div class="row"><label>가로 화면으로 고정</label><input name="landscapeOrientation" type="checkbox"></div>
+          <p class="hint"><strong>켜면</strong> 태블릿을 돌려도 항상 가로로 보입니다. 벽에 고정해 두고 쓸 때 좋습니다.<br>
+          <strong>끄면</strong> 태블릿을 돌리는 대로 화면도 따라 돕니다. 이때는 태블릿 자체의 «화면 자동 회전»도 함께 켜져 있어야 합니다.</p>
           <div class="row"><label>몰입형 전체화면</label><input name="immersiveMode" type="checkbox"></div>
           <div class="row"><label>사람 감지 화면 보호</label><input name="personDetectionEnabled" type="checkbox"></div>
           <div class="row"><label>사람 없음 대기(분)</label><input name="personAbsenceMinutes" type="number" min="1" max="120"></div>
@@ -897,6 +960,13 @@ object WirelessPhotoUploadServer {
         <section class="panel" data-tab="6" hidden>
         <fieldset><legend>상태</legend>
           <div id="diagnostics" class="diagnostics">불러오는 중…</div>
+        </fieldset>
+        <fieldset><legend>휴지통</legend>
+          <div class="row"><label>보관 기간(일)</label><input name="trashRetentionDays" type="number" min="1" max="365"></div>
+          <p class="hint">슬라이드쇼에서 지운 사진·영상·음악이 여기에 담깁니다. 보관 기간이 지나면 저절로 완전히 지워집니다.<br>
+          되돌린 파일은 원래 폴더가 아니라 <strong>DCIM(음악은 Music)의 Serotonin Image Slider 폴더</strong>로 돌아옵니다. 원래 폴더는 그 사이 권한이 풀려 있을 수 있어 확실하지 않기 때문입니다.</p>
+          <div id="trashList" class="familyList">불러오는 중…</div>
+          <button type="button" id="trashReload" class="addFamily">휴지통 새로고침</button>
         </fieldset>
         <fieldset><legend>오류 보고</legend>
           <div class="row"><label>오류 보고 이메일</label><input name="errorReportEmail" type="email" maxlength="160"></div>
@@ -962,6 +1032,53 @@ object WirelessPhotoUploadServer {
             out.push(flags?name+'|'+date+'|'+on+'|'+flags:on==='1'?name+'|'+date+'|1':name+'|'+date)});
           return {text:out.slice(0,MAX_FAMILY).join(';'),skipped:skipped};
         }
+        // 시간대별 음악 크기. `HH:mm-HH:mm=NN` 을 ';' 로 이은 문자열이며 앱의 VolumeSchedule 과 같은 형식이다.
+        // 가족 줄과 마찬가지로 name 속성을 붙이지 않는다. 붙이면 아래 [name] 저장 고리가 엉뚱한 키로 담는다.
+        const MAX_VOLUME_RANGES=8;
+        function volumeRows(){return document.querySelectorAll('#volumeList .familyRow')}
+        function updateVolumeEmpty(){document.getElementById('volumeEmpty').hidden=volumeRows().length>0}
+        function addVolumeRow(start,end,percent){
+          const box=document.getElementById('volumeList');
+          if(volumeRows().length>=MAX_VOLUME_RANGES){alert('시간대는 최대 '+MAX_VOLUME_RANGES+'개까지 정할 수 있습니다.');return}
+          const row=document.createElement('div');row.className='familyRow';
+          row.innerHTML='<input class="vStart" type="time"><input class="vEnd" type="time">'+
+            '<label class="fToggle"><input class="vPercent" type="number" min="0" max="100" step="5" style="width:76px">%</label>'+
+            '<button type="button" class="fDel">삭제</button>';
+          row.querySelector('.vStart').value=start||'22:00';
+          row.querySelector('.vEnd').value=end||'07:00';
+          row.querySelector('.vPercent').value=percent===undefined?25:percent;
+          row.querySelector('.fDel').onclick=()=>{row.remove();updateVolumeEmpty()};
+          box.appendChild(row);updateVolumeEmpty();
+        }
+        function renderVolume(text){
+          document.getElementById('volumeList').innerHTML='';
+          (text||'').split(';').map(x=>x.trim()).filter(Boolean).slice(0,MAX_VOLUME_RANGES).forEach(r=>{
+            const p=r.split('='),range=(p[0]||'').split('-');
+            if(range.length===2)addVolumeRow(range[0],range[1],Number(p[1]))});
+          updateVolumeEmpty();
+        }
+        document.getElementById('volumeAdd').onclick=()=>addVolumeRow('22:00','07:00',25);
+        function saveVolume(){return [...volumeRows()].map(r=>{
+          const s=r.querySelector('.vStart').value,e=r.querySelector('.vEnd').value;
+          const p=Math.max(0,Math.min(100,Number(r.querySelector('.vPercent').value)||0));
+          return (s&&e)?s+'-'+e+'='+p:''}).filter(Boolean).join(';')}
+        // 휴지통. 되돌리기와 완전 삭제는 저장 버튼과 무관하게 곧바로 반영된다.
+        async function loadTrash(){const box=document.getElementById('trashList');
+          try{const d=await(await fetch('/api/trash?code=$code')).json();
+            if(!d.items.length){box.innerHTML='<p class="hint">휴지통이 비어 있습니다.</p>';return}
+            box.innerHTML=d.items.map(x=>'<div class="familyRow"><div><strong>'+esc(x.name)+'</strong><br><span class="hint">'+esc(x.kind)+' · '+esc(x.deletedAt)+' 삭제</span></div>'+
+              '<button type="button" class="addFamily" data-restore="'+esc(x.id)+'" style="margin:0">되돌리기</button>'+
+              '<button type="button" class="fDel" data-purge="'+esc(x.id)+'">완전 삭제</button></div>').join('');
+            box.querySelectorAll('[data-restore]').forEach(b=>b.onclick=()=>trashAction('restore',b.dataset.restore));
+            box.querySelectorAll('[data-purge]').forEach(b=>b.onclick=()=>{if(confirm('이 파일을 완전히 지울까요? 되돌릴 수 없습니다.'))trashAction('delete',b.dataset.purge)});
+          }catch(e){box.textContent='휴지통을 불러오지 못했습니다.'}}
+        async function trashAction(action,id){try{
+            const r=await fetch('/api/trash?code=$code',{method:'POST',headers:{'X-Trash-Action':action,'X-Trash-Id':id}});
+            const d=await r.json();if(!r.ok)throw new Error(d.error||'실패했습니다.');
+            message.textContent=action==='restore'?'✓ 되돌렸습니다. Serotonin Image Slider 폴더에 있습니다.':'완전히 지웠습니다.';
+            loadTrash()}catch(e){alert(e.message)}}
+        function esc(t){return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+        document.getElementById('trashReload').onclick=loadTrash;
         async function loadDiagnostics(){try{const s=await(await fetch('/api/status?code=$code')).json();
           document.getElementById('diagnostics').innerHTML=
             '<div class="row"><label>운영 방식</label><span>'+({RULES:'자동 운영',FORCE_RUNNING:'수동 재생',FORCE_STOPPED:'수동 정지'}[s.playbackMode]||s.playbackMode)+'</span></div>'+
@@ -979,12 +1096,12 @@ object WirelessPhotoUploadServer {
           loadBreak(document.querySelector('[data-break="musicBreakSchedule"]'),saveBreak(document.querySelector('[data-break="photoBreakSchedule"]')));
           message.textContent='음악 시간표를 사진·영상과 같게 맞췄습니다. 아래 [태블릿에 옵션 저장]을 눌러 주세요.';
         };
-        async function load(){try{root=await(await fetch('/api/settings?code=$code')).json();const s=root.settings;document.querySelectorAll('[name]').forEach(e=>{const v=s[e.name];if(e.type==='checkbox')e.checked=!!v;else if(v!==undefined)e.value=v});document.querySelectorAll('.breakEditor').forEach(box=>loadBreak(box,s[box.dataset.break]));renderFamily(s.familyMembers);loadDiagnostics();message.textContent='태블릿의 현재 설정을 불러왔습니다.'}catch(e){message.textContent='설정을 불러오지 못했습니다.'}}
+        async function load(){try{root=await(await fetch('/api/settings?code=$code')).json();const s=root.settings;document.querySelectorAll('[name]').forEach(e=>{const v=s[e.name];if(e.type==='checkbox')e.checked=!!v;else if(v!==undefined)e.value=v});document.querySelectorAll('.breakEditor').forEach(box=>loadBreak(box,s[box.dataset.break]));renderFamily(s.familyMembers);renderVolume(s.musicVolumeSchedule);loadDiagnostics();loadTrash();message.textContent='태블릿의 현재 설정을 불러왔습니다.'}catch(e){message.textContent='설정을 불러오지 못했습니다.'}}
         document.getElementById('save').onclick=async()=>{if(!root)return;const s=root.settings;
           // 가족 줄은 name 속성이 없으므로 아래 일괄 처리에 걸리지 않는다. 따로 넣는다.
           const family=saveFamily();
           if(family.skipped&&!confirm('이름 또는 생년월일이 비어 있는 '+family.skipped+'줄이 있습니다.\n이 줄은 저장되지 않습니다. 계속할까요?'))return;
-          document.querySelectorAll('[name]').forEach(e=>{if(e.type==='checkbox')s[e.name]=e.checked;else if(e.type==='number')s[e.name]=Number(e.value);else s[e.name]=e.value});document.querySelectorAll('.breakEditor').forEach(box=>s[box.dataset.break]=saveBreak(box));s.familyMembers=family.text;message.textContent='저장 중…';try{const r=await fetch('/api/settings?code=$code',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(root)});const d=await r.json();if(!r.ok)throw new Error(d.error||'저장 실패');message.textContent='✓ 태블릿에 저장하고 예약을 갱신했습니다.'}catch(e){message.textContent='저장 실패: '+e.message}};load();
+          document.querySelectorAll('[name]').forEach(e=>{if(e.type==='checkbox')s[e.name]=e.checked;else if(e.type==='number')s[e.name]=Number(e.value);else s[e.name]=e.value});document.querySelectorAll('.breakEditor').forEach(box=>s[box.dataset.break]=saveBreak(box));s.familyMembers=family.text;s.musicVolumeSchedule=saveVolume();message.textContent='저장 중…';try{const r=await fetch('/api/settings?code=$code',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(root)});const d=await r.json();if(!r.ok)throw new Error(d.error||'저장 실패');message.textContent='✓ 태블릿에 저장하고 예약을 갱신했습니다.'}catch(e){message.textContent='저장 실패: '+e.message}};load();
         </script></main></body></html>
     """.trimIndent()
     }

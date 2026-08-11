@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             container.settingsRepository.settings.collect {
                 AppOperations.syncStatus(it.operationsEnabled)
+                applyOrientation(it.landscapeOrientation)
                 // 절전 방지는 이 서비스가 wake lock 으로 유지한다.
                 // 무선 서버를 쓰지 않는 사람도 있으므로 설정이 켜져 있으면 여기서 확실히 띄운다.
                 if (it.preventDeepSleep) runCatching {
@@ -66,6 +67,23 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch { AppStatusNotifier.show(this@MainActivity, container.settingsRepository.settings.first()) }
         }.launch(Manifest.permission.POST_NOTIFICATIONS)
         showApp(intent.getBooleanExtra(EXTRA_START_SLIDESHOW, false))
+    }
+
+    /**
+     * 화면 방향을 설정대로 맞춘다. 홈·설정·슬라이드쇼 어느 화면에서나 같게 동작하도록
+     * 화면마다 따로 두지 않고 여기 한 곳에서만 정한다.
+     *
+     * 끄면 `SCREEN_ORIENTATION_USER` 다. **태블릿의 자동 회전 스위치를 그대로 따르는 값**이라,
+     * 자동 회전을 꺼 둔 사람의 화면이 제멋대로 돌아가지 않는다. `SENSOR` 는 그 스위치를
+     * 무시하고 무조건 돌아가므로 쓰지 않는다.
+     */
+    private fun applyOrientation(landscapeLocked: Boolean) {
+        val wanted = if (landscapeLocked) {
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        } else {
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
+        }
+        if (requestedOrientation != wanted) requestedOrientation = wanted
     }
 
     override fun onNewIntent(intent: Intent) {

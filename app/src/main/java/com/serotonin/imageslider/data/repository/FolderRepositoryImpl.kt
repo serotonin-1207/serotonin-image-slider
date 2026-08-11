@@ -3,6 +3,7 @@ package com.serotonin.imageslider.data.repository
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
@@ -87,6 +88,7 @@ class FolderRepositoryImpl(
         val documentId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrDefault("")
         val volume = documentId.substringBefore(':')
         if (volume.equals("primary", ignoreCase = true)) return StorageType.INTERNAL
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return StorageType.OTHER
         val manager = context.getSystemService(StorageManager::class.java)
         val storageVolume = manager.storageVolumes.firstOrNull { it.uuid.equals(volume, ignoreCase = true) }
         return when {

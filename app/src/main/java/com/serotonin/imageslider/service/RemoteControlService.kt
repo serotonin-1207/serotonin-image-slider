@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -52,11 +53,24 @@ class RemoteControlService : Service() {
         running = true
         startAsForeground()
         attachRemoteLaunchPermissionWindow()
+        // 배터리를 아끼려고 쉬는 중에는 절전 방지를 놓는다.
+        // 배터리가 바닥나는 판에 CPU 를 붙잡고 있으면 앞뒤가 맞지 않는다.
         serviceScope.launch {
-            (application as com.serotonin.imageslider.SerotoninApplication).container.settingsRepository.settings
-                .map { it.preventDeepSleep }
+            kotlinx.coroutines.flow.combine(
+                (application as com.serotonin.imageslider.SerotoninApplication).container.settingsRepository.settings
+                    .map { it.preventDeepSleep },
+                com.serotonin.imageslider.control.BatteryRest.status.map { it.resting },
+            ) { prevent, resting -> prevent && !resting }
                 .distinctUntilChanged()
                 .collect(::applyAwakeLock)
+        }
+        registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        // 밤사이 몇 시에 죽는지 알아내기 위한 기록. 끊긴 마지막 줄이 사망 시각이다.
+        serviceScope.launch {
+            while (true) {
+                com.serotonin.imageslider.diagnostics.HeartbeatLog.record(this@RemoteControlService)
+                kotlinx.coroutines.delay(5 * 60 * 1000L)
+            }
         }
     }
 
@@ -81,6 +95,27 @@ class RemoteControlService : Service() {
         return START_STICKY
     }
 
+    /**
+     * 배터리 상태를 지켜본다. `ACTION_BATTERY_CHANGED` 는 잔량이나 충전 여부가 바뀔 때만 오므로
+     * 따로 주기를 돌 필요가 없다.
+     */
+    private val batteryReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val level = intent?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = intent?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
+            val percent = if (level < 0 || scale <= 0) -1 else level * 100 / scale
+            val charging = (intent?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+            serviceScope.launch {
+                val settings = runCatching {
+                    (application as com.serotonin.imageslider.SerotoninApplication)
+                        .container.settingsRepository.settings.first()
+                }.getOrNull() ?: return@launch
+                com.serotonin.imageslider.control.BatteryRest
+                    .evaluate(this@RemoteControlService, settings, percent, charging)
+            }
+        }
+    }
+
     private fun applyAwakeLock(prevent: Boolean) {
         runCatching {
             if (prevent) {
@@ -97,6 +132,7 @@ class RemoteControlService : Service() {
 
     override fun onDestroy() {
         running = false
+        runCatching { unregisterReceiver(batteryReceiver) }
         applyAwakeLock(false)
         serviceScope.cancel()
         launchPermissionView?.let { view -> runCatching { getSystemService(WindowManager::class.java).removeView(view) } }

@@ -32,15 +32,30 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import com.serotonin.imageslider.domain.model.PlaybackState
 
-data class NowPlayingState(val title: String = "", val isPlaying: Boolean = false)
+/** 음악 목록 화면에 보여 줄 한 곡. `uri` 는 삭제할 때 필요하다. */
+data class MusicTrack(val index: Int, val title: String, val uri: String, val mimeType: String?)
+
+data class NowPlayingState(
+    val title: String = "",
+    val isPlaying: Boolean = false,
+    val tracks: List<MusicTrack> = emptyList(),
+    val currentIndex: Int = -1,
+)
 
 object MusicPlaybackStatus {
     private val mutableState = MutableStateFlow(NowPlayingState())
     val state: StateFlow<NowPlayingState> = mutableState.asStateFlow()
-    internal fun update(title: String? = null, isPlaying: Boolean? = null) {
+    internal fun update(
+        title: String? = null,
+        isPlaying: Boolean? = null,
+        tracks: List<MusicTrack>? = null,
+        currentIndex: Int? = null,
+    ) {
         mutableState.value = mutableState.value.copy(
             title = title ?: mutableState.value.title,
             isPlaying = isPlaying ?: mutableState.value.isPlaying,
+            tracks = tracks ?: mutableState.value.tracks,
+            currentIndex = currentIndex ?: mutableState.value.currentIndex,
         )
     }
 }
@@ -52,6 +67,22 @@ class MusicPlaybackService : MediaSessionService() {
     private var fadeJob: Job? = null
     private var resumeAfterVideo = false
 
+    /**
+     * 지금 실제로 써야 할 음량. 시간대별 크기가 걸려 있으면 저장된 값과 다르다.
+     *
+     * 페이드가 끝날 때 이 값을 목표로 삼는다. 저장된 값을 그대로 쓰면 밤에 조용히 시작한
+     * 음악이 페이드가 끝나는 순간 낮 음량으로 튄다.
+     */
+    @Volatile private var scheduledVolume = 71
+
+    /** 시간대별 음량이 시각이 바뀔 때 따라오도록 1분마다 한 번씩 흘려보낸다. */
+    private fun minuteTicks() = kotlinx.coroutines.flow.flow {
+        while (true) {
+            emit(System.currentTimeMillis() / 60_000)
+            delay(60_000)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         player = ExoPlayer.Builder(this).build().apply {
@@ -62,13 +93,24 @@ class MusicPlaybackService : MediaSessionService() {
         scope.launch {
             // 조절 중에는 임시 값이, 아니면 저장된 설정이 소리를 정한다.
             // 임시 값을 쓰는 덕에 드래그하는 동안 디스크에 쓰지 않아도 소리가 즉시 따라온다.
+            //
+            // 시간대별 크기가 걸려 있으면 그 값이 저장된 값을 대신한다. 다만 **손으로 조절하는
+            // 중에는 시간대 값을 끼워 넣지 않는다.** 끌어올린 소리가 곧바로 되돌아가면
+            // 고장 난 것처럼 보인다. 손을 떼면 다음 분에 시간대 값으로 돌아간다.
             kotlinx.coroutines.flow.combine(
                 (application as SerotoninApplication).container.settingsRepository.settings
-                    .map { it.musicVolumePercent.coerceIn(0, 100) },
+                    .map { it.musicVolumePercent.coerceIn(0, 100) to it.musicVolumeSchedule }
+                    .distinctUntilChanged(),
                 com.serotonin.imageslider.core.util.LiveVolume.music,
-            ) { saved, live -> live ?: saved }
+                minuteTicks(),
+            ) { (saved, schedule), live, _ ->
+                live ?: com.serotonin.imageslider.core.util.VolumeSchedule
+                    .volumeAt(schedule, java.time.LocalTime.now(), saved)
+                    .coerceIn(0, 100)
+            }
                 .distinctUntilChanged()
                 .collect { percent ->
+                    scheduledVolume = percent
                     if (player.mediaItemCount > 0 && fadeJob?.isActive != true) {
                         player.volume = percent / 100f
                     }
@@ -80,7 +122,10 @@ class MusicPlaybackService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                MusicPlaybackStatus.update(title = mediaItem?.mediaMetadata?.title?.toString().orEmpty())
+                MusicPlaybackStatus.update(
+                    title = mediaItem?.mediaMetadata?.title?.toString().orEmpty(),
+                    currentIndex = player.currentMediaItemIndex,
+                )
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -111,6 +156,19 @@ class MusicPlaybackService : MediaSessionService() {
             }
             ACTION_NEXT -> player.seekToNextMediaItem()
             ACTION_PREVIOUS -> player.seekToPreviousMediaItem()
+            ACTION_PLAY_INDEX -> {
+                ensureForegroundImmediately()
+                val index = intent.getIntExtra(EXTRA_INDEX, -1)
+                scope.launch {
+                    // 목록을 아직 안 읽었으면 먼저 읽는다. 사용자가 음악을 켜기 전에
+                    // 목록에서 바로 한 곡을 고르는 경우가 있다.
+                    if (player.mediaItemCount == 0) loadAndPlay()
+                    if (index in 0 until player.mediaItemCount) {
+                        player.seekTo(index, 0)
+                        resumeWithVolume()
+                    }
+                }
+            }
             ACTION_PAUSE_FOR_VIDEO -> {
                 resumeAfterVideo = resumeAfterVideo || player.isPlaying
                 player.pause()
@@ -148,9 +206,25 @@ class MusicPlaybackService : MediaSessionService() {
      */
     private suspend fun resumeWithVolume() {
         val settings = (application as SerotoninApplication).container.settingsRepository.settings.first()
+        val target = effectiveVolume(settings)
         player.play()
-        fadeTo(settings.musicVolumePercent.coerceIn(0, 100) / 100f, settings.fadeInDurationMs)
-        MusicDiagnostics.record(this, "이어서 재생 · 재생중=${player.isPlaying} 음량=${settings.musicVolumePercent}%")
+        fadeTo(target / 100f, settings.fadeInDurationMs)
+        MusicDiagnostics.record(this, "이어서 재생 · 재생중=${player.isPlaying} 음량=$target%")
+    }
+
+    /** 지금 시각에 맞는 음량. 시간대별 크기가 없으면 저장된 값 그대로다. */
+    private fun effectiveVolume(settings: com.serotonin.imageslider.domain.model.AppSettings): Int =
+        com.serotonin.imageslider.core.util.VolumeSchedule
+            .volumeAt(settings.musicVolumeSchedule, java.time.LocalTime.now(), settings.musicVolumePercent)
+            .coerceIn(0, 100)
+            .also { scheduledVolume = it }
+
+    /** 목록 화면이 볼 수 있도록 지금 재생목록을 내보낸다. */
+    private fun publishTracks(records: List<com.serotonin.imageslider.domain.model.MediaRecord>) {
+        MusicPlaybackStatus.update(
+            tracks = records.mapIndexed { index, record -> MusicTrack(index, record.displayName, record.uri, record.mimeType) },
+            currentIndex = player.currentMediaItemIndex,
+        )
     }
 
     private suspend fun loadAndPlay() = loadMutex.withLock {
@@ -180,8 +254,10 @@ class MusicPlaybackService : MediaSessionService() {
             player.seekTo(index, saved.positionMs.coerceAtLeast(0))
         }
         player.play()
-        fadeTo(settings.musicVolumePercent.coerceIn(0, 100) / 100f, settings.fadeInDurationMs)
-        MusicDiagnostics.record(this, "재생 시작 요청 완료 · 재생중=${player.isPlaying} 음량=${settings.musicVolumePercent}%")
+        publishTracks(records)
+        val target = effectiveVolume(settings)
+        fadeTo(target / 100f, settings.fadeInDurationMs)
+        MusicDiagnostics.record(this, "재생 시작 요청 완료 · 재생중=${player.isPlaying} 음량=$target%")
     }
 
     private suspend fun refreshLibrary() {
@@ -206,8 +282,11 @@ class MusicPlaybackService : MediaSessionService() {
         }
         val restoredIndex = records.indexOfFirst { it.uri == currentUri }.coerceAtLeast(0)
         player.prepare()
-        player.seekTo(restoredIndex, currentPosition)
+        // 재생 중이던 곡이 목록에서 사라졌으면(휴지통으로 보냈을 때다) 처음부터 튼다.
+        val restoredPosition = if (records.getOrNull(restoredIndex)?.uri == currentUri) currentPosition else 0L
+        player.seekTo(restoredIndex, restoredPosition)
         if (wasPlaying) player.play()
+        publishTracks(records)
     }
 
     private fun ensureForegroundImmediately() {
@@ -278,6 +357,10 @@ class MusicPlaybackService : MediaSessionService() {
         const val ACTION_PLAY = "com.serotonin.imageslider.music.PLAY"
         const val ACTION_TOGGLE = "com.serotonin.imageslider.music.TOGGLE"
         const val ACTION_NEXT = "com.serotonin.imageslider.music.NEXT"
+
+        /** 목록에서 고른 곡을 튼다. `EXTRA_INDEX` 로 몇 번째인지 넘긴다. */
+        const val ACTION_PLAY_INDEX = "com.serotonin.imageslider.music.PLAY_INDEX"
+        const val EXTRA_INDEX = "index"
         const val ACTION_PREVIOUS = "com.serotonin.imageslider.music.PREVIOUS"
         const val ACTION_PAUSE_FOR_VIDEO = "com.serotonin.imageslider.music.PAUSE_FOR_VIDEO"
         const val ACTION_RESUME_AFTER_VIDEO = "com.serotonin.imageslider.music.RESUME_AFTER_VIDEO"
@@ -290,6 +373,13 @@ class MusicPlaybackService : MediaSessionService() {
         fun send(context: Context, action: String) {
             val intent = Intent(context, MusicPlaybackService::class.java).setAction(action)
             if (action == ACTION_PLAY || action == ACTION_TOGGLE) ContextCompat.startForegroundService(context, intent) else context.startService(intent)
+        }
+
+        fun playIndex(context: Context, index: Int) {
+            val intent = Intent(context, MusicPlaybackService::class.java)
+                .setAction(ACTION_PLAY_INDEX)
+                .putExtra(EXTRA_INDEX, index)
+            ContextCompat.startForegroundService(context, intent)
         }
     }
 }
