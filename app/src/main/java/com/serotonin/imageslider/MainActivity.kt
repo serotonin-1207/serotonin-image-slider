@@ -24,6 +24,9 @@ import com.serotonin.imageslider.control.SlideshowLauncher
 import com.serotonin.imageslider.control.PlaybackModeController
 import com.serotonin.imageslider.remote.SlideshowRemoteControl
 import android.util.Log
+import com.serotonin.imageslider.update.UpdateChecker
+import com.serotonin.imageslider.update.UpdateCheckResult
+import com.serotonin.imageslider.update.UpdateNotifier
 
 class MainActivity : ComponentActivity() {
     private val stopReceiver = object : BroadcastReceiver() {
@@ -63,10 +66,28 @@ class MainActivity : ComponentActivity() {
                 if (it.operationsEnabled) AppStatusNotifier.show(this@MainActivity, it) else AppStatusNotifier.cancel(this@MainActivity)
             }
         }
-        if (Build.VERSION.SDK_INT >= 33) registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-            lifecycleScope.launch { AppStatusNotifier.show(this@MainActivity, container.settingsRepository.settings.first()) }
-        }.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                lifecycleScope.launch { AppStatusNotifier.show(this@MainActivity, container.settingsRepository.settings.first()) }
+                if (granted) checkForUpdateSilently()
+            }.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            checkForUpdateSilently()
+        }
         showApp(intent.getBooleanExtra(EXTRA_START_SLIDESHOW, false))
+    }
+
+    /** 자동 확인은 네트워크 오류나 GitHub 요청 제한을 사용자에게 띄우지 않는다. */
+    private fun checkForUpdateSilently() {
+        lifecycleScope.launch {
+            val result = UpdateChecker.check()
+            if (result is UpdateCheckResult.Available) {
+                UpdateNotifier.notifyIfNew(this@MainActivity, result.release)
+            }
+        }
     }
 
     /**
